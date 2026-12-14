@@ -1,0 +1,283 @@
+using System;
+using System.Collections.Generic;
+using System.Drawing;
+using System.IO;
+using System.Windows.Forms;
+
+namespace FlappyGame
+{
+    static class Program
+    {
+        [STAThread]
+        static void Main()
+        {
+            ApplicationConfiguration.Initialize();
+            Application.Run(new GameForm());
+        }
+    }
+
+    class Pipe
+    {
+        public int X;
+        public int GapY;              // top of the gap
+        public bool Counted;          // already gave the point?
+        public bool PuppyTaken;       // already collected the puppy bonus?
+    }
+
+    class GameForm : Form
+    {
+        // ---------- Settings you can change ----------
+        const int GameWidth = 800;
+        const int GameHeight = 600;
+        const float Gravity = 0.6f;
+        const float FlapPower = -9f;
+        const int PipeWidth = 80;
+        const int PipeGap = 170;
+        const int PipeSpeed = 4;
+        const int PipeSpacing = 280;
+        const int BirdX = 150;
+        const int BirdW = 50;
+        const int BirdH = 40;
+        const int PuppySize = 40;
+        const int PuppyBonus = 3;
+
+        // ---------- Game state ----------
+        readonly Timer timer = new Timer();
+        readonly List<Pipe> pipes = new List<Pipe>();
+        readonly Random rng = new Random();
+
+        float birdY;
+        float velocity;
+        int score;
+        int best;
+        bool started;
+        bool gameOver;
+
+        // ---------- Images (any of these can be missing) ----------
+        Image birdImg, pipeBottomImg, pipeTopImg, puppyImg, bgImg;
+
+        public GameForm()
+        {
+            Text = "Flappy Bird";
+            ClientSize = new Size(GameWidth, GameHeight);
+            FormBorderStyle = FormBorderStyle.FixedSingle;
+            MaximizeBox = false;
+            StartPosition = FormStartPosition.CenterScreen;
+            DoubleBuffered = true;
+
+            LoadImages();
+            ResetGame();
+
+            timer.Interval = 20;
+            timer.Tick += (s, e) => { Update(); Invalidate(); };
+            timer.Start();
+
+            KeyDown += OnKeyDown;
+            MouseDown += (s, e) => Flap();
+        }
+
+        // Put your pictures in an "Images" folder next to the .exe
+        // Names: bird.png, pipe.png, puppy.png, background.jpg
+        void LoadImages()
+        {
+            string folder = Path.Combine(AppContext.BaseDirectory, "Images");
+
+            birdImg = TryLoad(Path.Combine(folder, "bird.png"));
+            puppyImg = TryLoad(Path.Combine(folder, "puppy.png"));
+            bgImg = TryLoad(Path.Combine(folder, "background.jpg"));
+            pipeBottomImg = TryLoad(Path.Combine(folder, "pipe.png"));
+
+            if (pipeBottomImg != null)
+            {
+                // Flip the same pipe upside down for the top pipe
+                pipeTopImg = (Image)pipeBottomImg.Clone();
+                pipeTopImg.RotateFlip(RotateFlipType.RotateNoneFlipY);
+            }
+        }
+
+        Image TryLoad(string path)
+        {
+            try
+            {
+                return File.Exists(path) ? Image.FromFile(path) : null;
+            }
+            catch
+            {
+                return null;
+            }
+        }
+
+        void ResetGame()
+        {
+            birdY = GameHeight / 2f;
+            velocity = 0;
+            score = 0;
+            started = false;
+            gameOver = false;
+            pipes.Clear();
+            AddPipe(GameWidth + 100);
+        }
+
+        void AddPipe(int x)
+        {
+            int minTop = 80;
+            int maxTop = GameHeight - PipeGap - 80;
+            pipes.Add(new Pipe { X = x, GapY = rng.Next(minTop, maxTop) });
+        }
+
+        void OnKeyDown(object sender, KeyEventArgs e)
+        {
+            if (e.KeyCode == Keys.Space || e.KeyCode == Keys.Up)
+            {
+                Flap();
+            }
+            else if (e.KeyCode == Keys.R && gameOver)
+            {
+                ResetGame();
+            }
+        }
+
+        void Flap()
+        {
+            if (gameOver)
+            {
+                ResetGame();
+                return;
+            }
+            started = true;
+            velocity = FlapPower;
+        }
+
+        void Update()
+        {
+            if (!started || gameOver) return;
+
+            // Bird movement
+            velocity += Gravity;
+            birdY += velocity;
+
+            // Move pipes
+            foreach (var p in pipes) p.X -= PipeSpeed;
+            pipes.RemoveAll(p => p.X + PipeWidth < 0);
+
+            // Add a new pipe when the last one is far enough
+            if (pipes.Count == 0 || pipes[pipes.Count - 1].X < GameWidth - PipeSpacing)
+            {
+                AddPipe(GameWidth);
+            }
+
+            Rectangle birdRect = new Rectangle(BirdX + 5, (int)birdY + 5, BirdW - 10, BirdH - 10);
+
+            foreach (var p in pipes)
+            {
+                Rectangle topRect = new Rectangle(p.X, 0, PipeWidth, p.GapY);
+                Rectangle bottomRect = new Rectangle(p.X, p.GapY + PipeGap, PipeWidth, GameHeight);
+
+                if (birdRect.IntersectsWith(topRect) || birdRect.IntersectsWith(bottomRect))
+                {
+                    EndGame();
+                    return;
+                }
+
+                // Point for passing a pipe
+                if (!p.Counted && p.X + PipeWidth < BirdX)
+                {
+                    p.Counted = true;
+                    score++;
+                }
+
+                // Puppy bonus sits in the middle of the gap
+                if (!p.PuppyTaken)
+                {
+                    Rectangle puppyRect = PuppyRect(p);
+                    if (birdRect.IntersectsWith(puppyRect))
+                    {
+                        p.PuppyTaken = true;
+                        score += PuppyBonus;
+                    }
+                }
+            }
+
+            // Hit the ground or the ceiling
+            if (birdY + BirdH >= GameHeight || birdY <= 0)
+            {
+                EndGame();
+            }
+        }
+
+        Rectangle PuppyRect(Pipe p)
+        {
+            return new Rectangle(
+                p.X + PipeWidth / 2 - PuppySize / 2,
+                p.GapY + PipeGap / 2 - PuppySize / 2,
+                PuppySize, PuppySize);
+        }
+
+        void EndGame()
+        {
+            gameOver = true;
+            if (score > best) best = score;
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            Graphics g = e.Graphics;
+
+            // Background
+            if (bgImg != null)
+                g.DrawImage(bgImg, 0, 0, GameWidth, GameHeight);
+            else
+                g.Clear(Color.SkyBlue);
+
+            // Pipes and puppy bonus
+            foreach (var p in pipes)
+            {
+                Rectangle topRect = new Rectangle(p.X, 0, PipeWidth, p.GapY);
+                Rectangle bottomRect = new Rectangle(p.X, p.GapY + PipeGap, PipeWidth, GameHeight - (p.GapY + PipeGap));
+
+                if (pipeTopImg != null) g.DrawImage(pipeTopImg, topRect);
+                else g.FillRectangle(Brushes.ForestGreen, topRect);
+
+                if (pipeBottomImg != null) g.DrawImage(pipeBottomImg, bottomRect);
+                else g.FillRectangle(Brushes.ForestGreen, bottomRect);
+
+                if (!p.PuppyTaken)
+                {
+                    Rectangle pr = PuppyRect(p);
+                    if (puppyImg != null) g.DrawImage(puppyImg, pr);
+                    else g.FillEllipse(Brushes.Tan, pr);
+                }
+            }
+
+            // Bird
+            Rectangle birdRect = new Rectangle(BirdX, (int)birdY, BirdW, BirdH);
+            if (birdImg != null) g.DrawImage(birdImg, birdRect);
+            else g.FillEllipse(Brushes.Gold, birdRect);
+
+            // Score
+            using (Font big = new Font("Arial", 28, FontStyle.Bold))
+            using (Font small = new Font("Arial", 16, FontStyle.Bold))
+            {
+                DrawOutlinedText(g, "Score: " + score, big, 15, 10);
+                DrawOutlinedText(g, "Best: " + best, small, 15, 60);
+
+                if (!started && !gameOver)
+                {
+                    DrawOutlinedText(g, "Press SPACE or click to start", small, 250, 280);
+                }
+
+                if (gameOver)
+                {
+                    DrawOutlinedText(g, "GAME OVER", big, 290, 220);
+                    DrawOutlinedText(g, "Press SPACE or R to play again", small, 240, 280);
+                }
+            }
+        }
+
+        void DrawOutlinedText(Graphics g, string text, Font font, float x, float y)
+        {
+            g.DrawString(text, font, Brushes.Black, x + 2, y + 2);
+            g.DrawString(text, font, Brushes.White, x, y);
+        }
+    }
+}
